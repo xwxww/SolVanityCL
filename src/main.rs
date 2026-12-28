@@ -197,7 +197,7 @@ fn verify_hits(
     }
     (hits, counts)
 }
-fn worker(id: i32, c: &Arc<Config>, gate: &Barrier) -> (Instant, Instant, u64, u64) {
+fn worker(id: i32, c: &Arc<Config>, gate: &Barrier, jobs: usize) -> (Instant, Instant, u64, u64) {
     let mut g = Gpu(ptr::null_mut());
     let mut buf = [ptr::null_mut(); 3];
     let f = Filter {
@@ -242,11 +242,11 @@ fn worker(id: i32, c: &Arc<Config>, gate: &Barrier) -> (Instant, Instant, u64, u
         sample: [0; 32],
         idx: [0; 65536],
     });
-    let jobs: usize = env::var("SV_RNG_THREADS")
-        .unwrap_or_else(|_| "1".into())
-        .parse()
+    use rayon::prelude::*;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(jobs)
+        .build()
         .unwrap();
-    assert!(matches!(jobs, 1 | 2 | 4 | 8));
     let fill = |i: usize| {
         // Only the spare pinned buffer is mutable. Both CUDA streams use other slots.
         let bytes = unsafe { std::slice::from_raw_parts_mut(buf[i], 32 * c.n as usize) };
@@ -261,15 +261,10 @@ fn worker(id: i32, c: &Arc<Config>, gate: &Barrier) -> (Instant, Instant, u64, u
             randomize(bytes);
             return;
         }
-        let len = bytes.len() / jobs;
-        thread::scope(|scope| {
-            let mut parts = bytes.chunks_exact_mut(len);
-            let first = parts.next().unwrap();
-            for part in parts {
-                scope.spawn(move || randomize(part));
-            }
-            randomize(first);
-        });
+        // Small tasks let idle workers steal work. par_chunks_mut includes the final
+        // partial chunk even when the thread count does not divide the buffer size.
+        let len = bytes.len().div_ceil(jobs).min(256 * 1024);
+        pool.install(|| bytes.par_chunks_mut(len).for_each(randomize));
     };
     fill(0);
     unsafe { cuda(upload(g.0, 0)) }
@@ -413,12 +408,19 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(1)
     }));
+    let cpus = thread::available_parallelism().map_or(1, usize::from);
+    let jobs = env::var("SV_RNG_THREADS").map_or_else(
+        |_| (cpus / ids.len()).clamp(1, 8),
+        |v| v.parse::<usize>().expect("invalid SV_RNG_THREADS"),
+    );
+    assert!((1..=16).contains(&jobs));
+    println!("RNG threads per GPU: {jobs}");
     let gate = Arc::new(Barrier::new(ids.len()));
     let threads: Vec<_> = ids
         .into_iter()
         .map(|id| {
             let (c, b) = (c.clone(), gate.clone());
-            thread::spawn(move || worker(id, &c, &b))
+            thread::spawn(move || worker(id, &c, &b, jobs))
         })
         .collect();
     let rows: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();

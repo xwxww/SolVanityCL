@@ -11,3 +11,6 @@ codegen-units = 1
 [features]
 default = ["comb"]
 comb = []
+
+[dependencies]
+rayon = "=1.10.0"
