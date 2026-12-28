@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 #[derive(Default)]
 pub struct Rules {
     pub repeat: usize,
+    pub same: usize,
     pub min_suffix: usize,
     pub prefix: BTreeSet<String>,
     pub suffix: BTreeSet<String>,
@@ -17,12 +18,21 @@ impl Rules {
             r.load(include_str!("../dictionaries/vanity.txt"));
         }
         for flag in flags {
+            if flag == "--same-ends" {
+                r.same = 4;
+                continue;
+            }
             if flag == "--collect" {
                 continue;
             }
             let (kind, value) = flag
                 .split_once('=')
                 .expect("expected --collect, --repeat=N, --prefix=... or --suffix=...");
+            if kind == "--same-ends" {
+                r.same = value.parse().expect("invalid same-ends length");
+                assert!((4..=22).contains(&r.same));
+                continue;
+            }
             if kind == "--min-suffix" {
                 r.min_suffix = value.parse().expect("invalid suffix minimum");
                 assert!((1..=44).contains(&r.min_suffix));
@@ -86,10 +96,18 @@ impl Rules {
         }
     }
     pub fn active(&self) -> bool {
-        self.repeat > 0 || !self.prefix.is_empty() || !self.suffix.is_empty()
+        self.same > 0 || self.repeat > 0 || !self.prefix.is_empty() || !self.suffix.is_empty()
     }
     pub fn labels(&self, addr: &str) -> Vec<String> {
         let mut v = Vec::new();
+        if self.same > 0 {
+            if let Some(k) = (self.same..=addr.len() / 2)
+                .rev()
+                .find(|&k| addr.ends_with(&addr[..k]))
+            {
+                v.push(format!("same:{}", &addr[..k]));
+            }
+        }
         for (front, words, name) in [
             (true, &self.prefix, "prefix"),
             (false, &self.suffix, "suffix"),
@@ -324,4 +342,16 @@ fn suffix_minimum() {
     }
     assert_eq!(r.labels("bobo234nono"), ["prefix:bobo"]);
     assert_eq!(r.labels("234bobobo"), ["suffix:bobobo"]);
+}
+
+#[test]
+fn independent_borders() {
+    let r = Rules::parse(&["--same-ends".into(), "--min-suffix=5".into()]);
+    for w in [
+        "bobo", "nono", "aaaa", "8888", "akbot", "bobobo", "nononono", "1111", "aBCdE",
+    ] {
+        assert_eq!(r.labels(&format!("{w}23{w}")), [format!("same:{w}")]);
+    }
+    assert!(r.labels("bobo23BobO").is_empty());
+    assert!(r.labels("abcd23dcba").is_empty());
 }

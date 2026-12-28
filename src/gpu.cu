@@ -11,7 +11,7 @@ __device__ __forceinline__ unsigned read_be(const uchar *p) {
 #endif
 #include "port.cuh"
 
-struct Filter { uchar prefix[44], suffix[44]; unsigned plen, slen; };
+struct Filter { uchar prefix[44], suffix[44]; unsigned plen, slen, same; };
 struct SearchFilter : Filter { const unsigned *nodes; unsigned repeat; const unsigned *bitmap; };
 struct Results { unsigned count; uchar sample[32]; unsigned idx[65536]; };
 struct State {
@@ -82,6 +82,19 @@ __device__ __forceinline__ void check_address(uchar *pub,unsigned i,const Search
         primary=digits[len-filter.slen+j]==filter.suffix[j];
     for(unsigned j=0;primary && j<filter.plen;++j)
         primary=digits[j]==filter.prefix[j];
+    // A 5-character border need not have a 4-character border. Slide a
+    // four-digit window over all possible starts, checking the rest on demand.
+    if (filter.same) {
+        unsigned head=read_be(digits), window=read_be(digits+len-4);
+        for(unsigned k=4;k<=len/2;++k) {
+            if(k>=filter.same && window==head) {
+                unsigned j=4;
+                while(j<k && digits[j]==digits[len-k+j]) ++j;
+                if(j==k){primary=true;break;}
+            }
+            window=(window>>8)|(unsigned(digits[len-k-1])<<24);
+        }
+    }
     if (!primary && (!filter.nodes || (!match_side(digits,len,1,filter) &&
         !match_side(digits+len-1,len,-1,filter)))) return;
     unsigned slot=atomicAdd(&hits->count,1u);

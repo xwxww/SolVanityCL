@@ -39,7 +39,17 @@ if __name__=='__main__':
                     for row in rows:
                         address,labels,ciphertext=row.rstrip('\n').split('\t')
                         data=unseal(private,address,bytes.fromhex(ciphertext))
-                        save(address+'.json',json.dumps(list(data)).encode())
+                        target=Path(address+'.json')
+                        # Never trust a plaintext label or a path supplied by a remote worker.
+                        if any(t.startswith("same:") for t in labels.split(",")):
+                            if not any(address[:n]==address[-n:] for n in range(4,len(address)//2+1)):
+                                raise ValueError("invalid same-ends tag")
+                            folder=Path("same-ends")
+                            folder.mkdir(mode=0o700,exist_ok=True)
+                            if folder.is_symlink():
+                                raise ValueError("refusing symlink output directory")
+                            target=folder/target
+                        save(target,json.dumps(list(data)).encode())
             else:
                 data=decrypt(private,path)
                 save(path.stem+'.json',json.dumps(list(data)).encode())

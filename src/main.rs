@@ -20,6 +20,7 @@ struct Filter {
     suffix: [u8; 44],
     plen: u32,
     slen: u32,
+    same: u32,
 }
 #[repr(C)]
 struct Results {
@@ -115,13 +116,13 @@ fn verify_hits(
 ) -> (u64, std::collections::BTreeMap<String, u64>) {
     let mut hits = 0;
     let mut counts = std::collections::BTreeMap::<String, u64>::new();
-    let mut pack = if c.rules.active() && c.recipient.is_some() {
+    let open_pack = |folder: &str| {
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(format!(
-                "hits-{}-{id}-{lane}-{}.svpack",
+                "{folder}hits-{}-{id}-{lane}-{}.svpack",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -129,10 +130,11 @@ fn verify_hits(
                     .as_nanos()
             ))
             .unwrap();
-        Some(std::io::BufWriter::new(file))
-    } else {
-        None
+        std::io::BufWriter::new(file)
     };
+    let mut pack = (c.rules.active() && c.recipient.is_some()).then(|| open_pack(""));
+    let mut same_pack =
+        (c.rules.same > 0 && c.recipient.is_some()).then(|| open_pack("same-ends/"));
     for batch in rx {
         if c.recipient.is_some() && !c.limit.stopped() {
             c.limit.check_space();
@@ -169,7 +171,8 @@ fn verify_hits(
                 }
             }
             if let Some(key) = &c.recipient {
-                if c.limit.stopped() || (c.rare_only && !primary && !rules::rare(&tags)) {
+                let same = tags.first().is_some_and(|t| t.starts_with("same:"));
+                if c.limit.stopped() || (!same && c.rare_only && !primary && !rules::rare(&tags)) {
                     continue;
                 }
                 let label = tags.join(",");
@@ -188,7 +191,7 @@ fn verify_hits(
                         0
                     )
                 }
-                if let Some(writer) = pack.as_mut() {
+                if let Some(writer) = (if same { &mut same_pack } else { &mut pack }).as_mut() {
                     write!(writer, "{addr}\t{}\t", label).unwrap();
                     for byte in sealed {
                         write!(writer, "{byte:02x}").unwrap();
@@ -212,11 +215,11 @@ fn verify_hits(
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
-        if let Some(writer) = pack.as_mut() {
+        for writer in [&mut pack, &mut same_pack].into_iter().flatten() {
             writer.flush().unwrap();
         }
     }
-    if let Some(writer) = pack {
+    for writer in [pack, same_pack].into_iter().flatten() {
         writer.get_ref().sync_all().unwrap();
     }
     (hits, counts)
@@ -229,6 +232,7 @@ fn worker(id: i32, c: &Arc<Config>, gate: &Barrier, jobs: usize) -> (Instant, In
         suffix: pattern(&c.suf),
         plen: c.pre.len() as _,
         slen: c.suf.len() as _,
+        same: c.rules.same as _,
     };
     unsafe { cuda(init_gpu(id, c.n, &mut g.0, buf.as_mut_ptr())) }
     if c.rules.active() {
@@ -391,6 +395,18 @@ fn main() {
         .cloned()
         .collect();
     let rules = Rules::parse(&flags);
+    assert!(
+        !byte_filter || rules.same == 0,
+        "--same-ends requires exact filtering"
+    );
+    if has_key && rules.same > 0 {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = std::path::Path::new("same-ends");
+        if !dir.exists() {
+            std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+        }
+        assert!(dir.symlink_metadata().unwrap().is_dir());
+    }
     let pre = parse(&a[5]);
     let suf = parse(&a[6]);
     assert!(
@@ -537,6 +553,7 @@ mod tests {
             let rules = Rules::parse(&[
                 "--collect".into(),
                 "--repeat=2".into(),
+                "--same-ends".into(),
                 "--prefix=A,AB".into(),
                 "--suffix=mp".into(),
             ]);
@@ -559,6 +576,7 @@ mod tests {
                 suffix: pattern(suffix),
                 plen: prefix.len() as u32,
                 slen: suffix.len() as u32,
+                same: if multi { rules.same as u32 } else { 0 },
             };
             unsafe {
                 cuda(launch(g.0, 0, n, 128, &f));
@@ -595,6 +613,7 @@ mod tests {
             suffix: [0; 44],
             plen: 0,
             slen: 0,
+            same: 0,
         };
         unsafe {
             cuda(set_rules(
