@@ -34,6 +34,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "libc"
+version = "0.2.192"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
+
+[[package]]
 name = "rayon"
 version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -57,5 +63,6 @@ dependencies = [
 name = "svbench"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rayon",
 ]

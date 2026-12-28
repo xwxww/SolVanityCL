@@ -13,4 +13,5 @@ default = ["comb"]
 comb = []
 
 [dependencies]
+libc = "0.2"
 rayon = "=1.10.0"

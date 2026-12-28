@@ -1,4 +1,5 @@
 // GPL-3.0-only. Linux x86_64, CUDA 12.8+, OpenSSL 3, libsodium.
+mod limit;
 mod rules;
 use rules::Rules;
 use std::{
@@ -83,6 +84,8 @@ fn pattern(v: &str) -> [u8; 44] {
     a
 }
 struct Config {
+    limit: limit::Limit,
+    rare_only: bool,
     n: u32,
     block: u32,
     seconds: u64,
@@ -131,6 +134,9 @@ fn verify_hits(
         None
     };
     for batch in rx {
+        if c.recipient.is_some() && !c.limit.stopped() {
+            c.limit.check_space();
+        }
         for (j, seed) in batch.seeds.iter().enumerate() {
             let mut sk = Secret([0; 64]);
             let mut pk = [0; 32];
@@ -152,7 +158,7 @@ fn verify_hits(
             if primary {
                 tags.push("primary".into());
             }
-            if c.byte_filter && tags.is_empty() {
+            if (c.byte_filter || c.rules.min_suffix > 0) && tags.is_empty() {
                 continue;
             }
             assert!(!tags.is_empty(), "GPU false positive");
@@ -163,6 +169,18 @@ fn verify_hits(
                 }
             }
             if let Some(key) = &c.recipient {
+                if c.limit.stopped() || (c.rare_only && !primary && !rules::rare(&tags)) {
+                    continue;
+                }
+                let label = tags.join(",");
+                let charge = if pack.is_some() {
+                    (addr.len() + label.len() + 227) as u64
+                } else {
+                    4096
+                };
+                if !c.limit.reserve(charge) {
+                    continue;
+                }
                 let mut sealed = [0u8; 112];
                 unsafe {
                     assert_eq!(
@@ -171,11 +189,14 @@ fn verify_hits(
                     )
                 }
                 if let Some(writer) = pack.as_mut() {
-                    write!(writer, "{addr}\t{}\t", tags.join(",")).unwrap();
+                    write!(writer, "{addr}\t{}\t", label).unwrap();
                     for byte in sealed {
                         write!(writer, "{byte:02x}").unwrap();
                     }
                     writeln!(writer).unwrap();
+                    c.limit
+                        .saved
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     continue;
                 }
                 let mut file = OpenOptions::new()
@@ -186,6 +207,9 @@ fn verify_hits(
                     .unwrap();
                 file.write_all(&sealed).unwrap();
                 file.sync_all().unwrap();
+                c.limit
+                    .saved
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
         if let Some(writer) = pack.as_mut() {
@@ -305,7 +329,7 @@ fn worker(id: i32, c: &Arc<Config>, gate: &Barrier, jobs: usize) -> (Instant, In
             .expect("verification worker stopped");
         batches += 1;
         slot = (slot + 1) % 3;
-        if batches > 3 && start.elapsed() >= Duration::from_secs(c.seconds) {
+        if batches > 3 && (c.limit.stopped() || start.elapsed() >= Duration::from_secs(c.seconds)) {
             break;
         }
     }
@@ -356,9 +380,14 @@ fn main() {
     };
     let has_key = a.get(7).map_or(false, |s| !s.starts_with("--"));
     let byte_filter = a.iter().skip(7).any(|s| s == "--byte-filter");
+    let rare_only = a.iter().skip(7).any(|s| s == "--save-rare");
+    assert!(
+        !rare_only || (has_key && a.iter().skip(8).any(|s| s == "--collect")),
+        "--save-rare requires recipient and --collect"
+    );
     let flags: Vec<_> = a[7 + usize::from(has_key)..]
         .iter()
-        .filter(|s| s.as_str() != "--byte-filter")
+        .filter(|s| s.as_str() != "--byte-filter" && s.as_str() != "--save-rare")
         .cloned()
         .collect();
     let rules = Rules::parse(&flags);
@@ -367,6 +396,10 @@ fn main() {
     assert!(
         !byte_filter || (rules.active() && pre.is_empty() && suf.is_empty()),
         "use - - with --byte-filter plus dictionary rules"
+    );
+    assert!(
+        suf.is_empty() || suf.len() >= rules.min_suffix,
+        "primary suffix shorter than minimum"
     );
     pattern(&pre);
     pattern(&suf);
@@ -381,6 +414,10 @@ fn main() {
         || (!suf.is_empty() && suf.len() <= 2);
     let bits = if broad { bits.min(16) } else { bits };
     let c = Arc::new(Config {
+        rare_only,
+        limit: limit::Limit::new(
+            env::var("SV_MAX_MIB").map_or(1024, |s| s.parse().expect("invalid SV_MAX_MIB")),
+        ),
         n: 1 << bits,
         block: a[4].parse().unwrap(),
         seconds: a[2].parse().unwrap(),
@@ -424,12 +461,21 @@ fn main() {
         })
         .collect();
     let rows: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    if has_key {
+        println!(
+            "saved (including warmup): {}",
+            c.limit.saved.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
     let elapsed = rows.iter().map(|r| r.1).max().unwrap() - rows.iter().map(|r| r.0).min().unwrap();
     println!(
         "aggregate {:.3} MH/s, {} verified hits",
         rows.iter().map(|r| r.2).sum::<u64>() as f64 / elapsed.as_secs_f64() / 1e6,
         rows.iter().map(|r| r.3).sum::<u64>()
     );
+    if c.limit.stopped() {
+        std::process::exit(2);
+    }
 }
 
 #[cfg(test)]

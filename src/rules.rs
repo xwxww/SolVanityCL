@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 #[derive(Default)]
 pub struct Rules {
     pub repeat: usize,
+    pub min_suffix: usize,
     pub prefix: BTreeSet<String>,
     pub suffix: BTreeSet<String>,
 }
@@ -22,6 +23,11 @@ impl Rules {
             let (kind, value) = flag
                 .split_once('=')
                 .expect("expected --collect, --repeat=N, --prefix=... or --suffix=...");
+            if kind == "--min-suffix" {
+                r.min_suffix = value.parse().expect("invalid suffix minimum");
+                assert!((1..=44).contains(&r.min_suffix));
+                continue;
+            }
             if kind == "--dict" {
                 r.load(&std::fs::read_to_string(value).expect("cannot read dictionary"));
                 continue;
@@ -99,7 +105,7 @@ impl Rules {
                     let ch = *bytes.last().unwrap();
                     (ch, bytes.iter().rev().take_while(|&&x| x == ch).count())
                 };
-                if n >= self.repeat {
+                if n >= self.repeat && (front || n >= self.min_suffix) {
                     v.push(format!("{name}:{}x{n}", ch as char));
                 }
             }
@@ -109,7 +115,31 @@ impl Rules {
                 } else {
                     addr.ends_with(w)
                 } {
-                    v.push(format!("{name}:{w}"));
+                    if front || w.len() >= self.min_suffix {
+                        v.push(format!("{name}:{w}"));
+                    }
+                    // Extend known repeated pairs only after the GPU has selected a candidate.
+                    if w.len() == 4 && w[..2] == w[2..] && w.as_bytes()[0] != w.as_bytes()[1] {
+                        let pair = &w[..2];
+                        let mut n = 2;
+                        while (n + 1) * 2 <= addr.len() {
+                            let i = if front {
+                                2 * n
+                            } else {
+                                addr.len() - 2 * (n + 1)
+                            };
+                            if &addr[i..i + 2] != pair {
+                                break;
+                            }
+                            n += 1;
+                        }
+                        if n > 2 {
+                            let long = pair.repeat(n);
+                            if (front || long.len() >= self.min_suffix) && !words.contains(&long) {
+                                v.push(format!("{name}:{long}"));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -229,4 +259,69 @@ impl Rules {
         }
         mask
     }
+}
+
+// Only restrict persistence when explicitly requested. Preserve all primary hits.
+pub fn rare(tags: &[String]) -> bool {
+    tags.iter().any(|tag| {
+        let Some((_, s)) = tag.split_once(':') else {
+            return tag == "primary";
+        };
+        if let Some(rest) = s.get(2..).filter(|_| s.as_bytes()[1] == b'x') {
+            if let Ok(n) = rest.parse::<usize>() {
+                if n <= 44 {
+                    return n >= 6 || (n >= 4 && matches!(s.as_bytes()[0], b'a' | b'A' | b'1'));
+                }
+            }
+        }
+        s.len() >= 6 || s.eq_ignore_ascii_case("akbot")
+    })
+}
+#[test]
+fn longer_pairs() {
+    let r = Rules::parse(&["--collect".into()]);
+    for (a, b) in [
+        ("bobobo", "nononono"),
+        ("nononono", "bobobo"),
+        ("zozozo", "memememe"),
+    ] {
+        let tags = r.labels(&format!("{a}239{b}"));
+        assert!(tags.contains(&format!("prefix:{a}")));
+        assert!(tags.contains(&format!("suffix:{b}")));
+        assert!(rare(&tags));
+    }
+    for a in [
+        "aaaa234",
+        "234AAAA",
+        "1111234",
+        "akbot234",
+        "234AkBot",
+        "234bbbbbb",
+        "234bobobo",
+        "nononono234",
+    ] {
+        assert!(rare(&r.labels(a)));
+    }
+    assert!(!rare(&r.labels("bobo234nono")));
+}
+
+#[test]
+fn suffix_minimum() {
+    let r = Rules::parse(&["--collect".into(), "--min-suffix=5".into()]);
+    for s in ["234bobo", "234aaaa", "234pump", "2341111"] {
+        assert!(r.labels(s).is_empty());
+    }
+    for s in [
+        "234bobobo",
+        "234nononono",
+        "234aaaaa",
+        "234akbot",
+        "23411111",
+        "aaaa234",
+        "pump234",
+    ] {
+        assert!(!r.labels(s).is_empty());
+    }
+    assert_eq!(r.labels("bobo234nono"), ["prefix:bobo"]);
+    assert_eq!(r.labels("234bobobo"), ["suffix:bobobo"]);
 }
