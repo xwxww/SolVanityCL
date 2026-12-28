@@ -162,3 +162,12 @@ cython_debug/
 
 # private key
 *.json
+
+/target*
+/original/
+/results/
+*.key
+*.sealed
+*.svpack
+recipient.pub
+comb-load.csv

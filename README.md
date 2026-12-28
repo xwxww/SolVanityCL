@@ -1,99 +1,53 @@
-## Installation
+# SolVanityCL · Rust + CUDA
 
-You can install it directly on Windows (not WSL) and on Unix-like systems. For details on supported platforms, check [FAQs.md](./FAQs.md).
+Linux x86_64 / NVIDIA sm_120 的 Ed25519 靓号搜索实验版。原有 Python + OpenCL 入口保留，见 [OPENCL.md](OPENCL.md)。Dockerfile 仍对应原版。Rust 默认使用 [vanity 的 CUDA Ed25519 组件](vendor/vanity/README.md)，从本仓库的 OpenCL 源码适配 Base58 代码。用 `--no-default-features` 编译可切回早期 CUDA 实现。
 
-```bash
-$ python3 -m pip install -r requirements.txt
+**安全边界**：默认仅测速，退出即丢弃结果。重要钱包应在隔离的可信自有硬件生成。宿主机、驱动、镜像可以读取运行中的种子，预计算表访问也没有恒定时间保证。密文只保护落盘内容。没有经过独立安全审计。
+
+## 构建与验证
+
+依赖 Rust 1.75+、Cargo、g++、Python 3、CUDA Toolkit 12.8（nvcc、cudart）、libsodium-dev 和 libssl-dev。CUDA_HOME 默认 /usr/local/cuda。离线解密和回环测试另需 PyNaCl、base58。
+
+```sh
+cargo build --locked --release
+cargo test --locked --release
+python3 verify.py 0
+# 单卡，30 秒，不保存结果
+SV_RNG_THREADS=8 target/release/svbench 0 30 21 256 - - --collect
+# 双卡
+SV_RNG_THREADS=4 target/release/svbench 0,1 30 21 256 - - --collect
+# 分别测试 pump、重复字符、词典和临时加密输出
+SV_RNG_THREADS=8 python3 bench/compare.py 10
 ```
 
-Requires Python 3.6 or higher. This project no longer depends on numpy, so it is compatible with Python 3.13 without extra wheels.
+参数顺序为 GPU 编号、计时秒数、每卡批次的 log2（10 到 22）、每块线程数、必配前缀或 -、必配后缀或 -、可选收件公钥路径、附加规则。前两个匹配条件组合为一条 AND 规则。附加规则各自独立，满足任一条即收录。默认区分大小写。SV_RNG_THREADS 为每卡 CPU 随机数线程数，允许 1、2、4、8。
 
-## Docker
+| 参数 | 行为 |
+|---|---|
+| `--collect` | 内置[词典](dictionaries/vanity.txt)首尾匹配，或首尾连续至少 4 个相同字符 |
+| `--repeat=5` | 将连续字符门槛改为 5，允许 2 到 44 |
+| `--dict=words.txt` | 运行时追加首尾词典。空白分隔，# 后为注释。~akbot 展开合法大小写组合 |
+| `--prefix=abcd,ABCD` / `--suffix=pump,meme` | 单侧附加词，可重复指定 |
+| `--byte-filter` | 实验性字节预筛，仅用于两个位置参数均为 - 且所有附加规则至少 4 位时。CPU 精确判定 |
 
-Only works on Linux platforms with Nvidia GPUs. [Check this doc](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html#installation).
+Base58 不包含 0、O、I、l。连续 a 与 A 分开计算。内置词典编译时嵌入，修改后重新构建，或用 --dict 读取外部文件。双侧展开后合计最多 1024 条。极短规则会放大复核和存储成本，每批超过 65536 个候选会报错退出，应降低批次大小。每卡预热三批，预热不计速，提供公钥时预热命中也保存。
 
-```bash
-$ docker build -t sol_vanity_cl .
-$ docker run --rm -it --gpus all sol_vanity_cl
+## 加密输出
+
+仅在可信环境中使用。先在离线端空目录运行 `python3 /path/to/offline.py init`，备份 recipient.key。仅将 recipient.pub 传给计算端并核对完整性。它是独立的 libsodium box 收件公钥，不是钱包公钥或 SSH 公钥。
+
+```sh
+# 在可信机器的专用输出目录执行，先用短时测试核对可恢复性和磁盘增长
+SV_RNG_THREADS=8 /path/to/svbench 0 5 21 256 - - recipient.pub --collect
+# 离线端，密文与 recipient.key 放在同一个受保护目录
+python3 /path/to/offline.py open *.svpack
 ```
 
-You will enter the container. The source code is located in the /app directory in the container, and all dependencies have been installed.
+单规则模式输出独占创建的 0600 .sealed。多规则模式分线程追加到不同的 0600 .svpack，每行是公开地址、全部标签、密文十六进制，制表符分隔。同一候选只写一次。地址和标签为明文，标签不能作为可信证据。收件端检查密钥、地址和签名后创建明文钱包 JSON。sealed box 不证明发送方身份。请防止磁盘写满，避免云同步。异常终止可能丢失未落盘记录，不能保证擦除所有临时副本。
 
-Use the GHCR image `ghcr.io/wincerchan/solvanitycl:latest`. You can still use the template I created on [vast.ai](https://cloud.vast.ai/?ref_id=109219&creator_id=109219&name=SolVanityCL) or [runpod.io](https://runpod.io/console/deploy?template=fgllgqsl24&ref=uh5x1hv5) to run this program, but update the image source accordingly. Please note:
+## 测试方法
 
-1. The device’s CUDA version should be greater than 12.0.
-2. The source code is located in the /app directory, so you don’t need to download the code from GitHub.
+每卡三组缓冲区并行生成 OpenSSL 随机种子、传输和计算。GPU 使用前缀树和反向后缀树。CPU 通过有界队列复核每批首项和所有命中，统计含队列排空时间。固定测试向量和基准数据不得用作钱包。测试检查有限样本，不能证明没有漏报。
 
-## Usage
-
-```bash
-$ python3 main.py
-
-Usage: main.py [OPTIONS] COMMAND [ARGS]...
-
-Options:
-  --help  Show this message and exit.
-
-Commands:
-  search-pubkey  Search Solana vanity pubkey
-  show-device    Show OpenCL devices
-```
-
-### Search Pubkey
-
-```bash
-$ python3 main.py search-pubkey --help
-
-Usage: main.py search-pubkey [OPTIONS]
-
-  Search for Solana vanity pubkeys.
-
-Options:
-  --starts-with TEXT              Prefix to match. Repeatable for multiple
-                                  prefixes. Append :DIR to set a per-pattern
-                                  output directory (e.g. --starts-with
-                                  bonk:./bonk-keys).
-  --ends-with TEXT                Suffix to match. Repeatable for multiple
-                                  suffixes. Append :DIR to set a per-pattern
-                                  output directory (e.g. --ends-with
-                                  pump:./pump-keys).
-  --count INTEGER                 Count of pubkeys to generate.  [default: 1]
-  --output-dir DIRECTORY          Default output directory.  [default: ./]
-  --select-device / --no-select-device
-                                  Select OpenCL device manually  [default: no-
-                                  select-device]
-  --iteration-bits INTEGER        Iteration bits (e.g., 24, 26, 28, etc.)
-                                  [default: 24]
-  --is-case-sensitive BOOLEAN     Case sensitive search flag.  [default: True]
-  --help                          Show this message and exit.
-```
-
-Examples:
-
-```bash
-$ python3 main.py search-pubkey --starts-with SoL
-$ solana-keygen pubkey SoLxxxxxxxxxxx.json # verify with solana cli
-
-# Search for multiple suffixes at the same time
-$ python3 main.py search-pubkey --ends-with bonk --ends-with pump
-
-# Multiple suffixes with separate output directories
-$ python3 main.py search-pubkey --ends-with bonk:./bonk-keys --ends-with pump:./pump-keys
-
-# Combine multiple prefixes and suffixes
-$ python3 main.py search-pubkey --starts-with So --starts-with Bo --ends-with dev --count 3
-```
-
-
-## FAQs
-
-See [FAQs.md](./FAQs.md).
-
-
-## Donations
-
-If you find this project helpful, please consider making a donation:
-
-SOLANA: `PRM3ZUA5N2PRLKVBCL3SR3JS934M9TZKUZ7XTLUS223`
-
-EVM: `0x8108003004784434355758338583453734488488`
+- `python3 baseline.py 15 Abcdefghij single` 使用原版 OpenCL Searcher，另需 pyopencl、click、base58、PyNaCl 和 NVIDIA OpenCL ICD。
+- bench/upstream.cu 是用于上游 d77da39 CUDA 接口的固定输入计时驱动，bench/profile.cu 只测重复公开输入的 GPU 计算。两者都不保存钱包，不能当作完整流程性能。

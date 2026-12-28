@@ -1,0 +1,28 @@
+# Base58, exact case. Each token matches either end. ~ expands valid case variants.
+# Requested words and repeated syllables
+~akbot nono bobo popo zozo meme
+momo kaka pepe doge coco toto yoyo zozozo dodo kiki nana mimi nini fifi
+gogo hoho haha hehe hihi wawa woww baba papa mama bebe yeye zizi zaza
+pipi koko rara gaga tito tutu vivi riri bibi didi jojo jiji mojo
+# Solana, trading and community
+pump swap mint moon coin cash bank fund rich goLd stake node hash atom
+degen wagmi based hodL buLL bear aLpha sigma giga chad shib bonk
+orca jito jupSoL usdc usdt trump trade snipe sniper chain bLock
+token money whaLe rocket crypto satoshi bitcoin phantom raydium saturn
+# Positive words
+hope hero kind good best free happy magic brave dream peace grace Lucky
+smiLe sweet sunny shine honey angeL wish star king queen
+Love true epic pure safe rare fire wave dawn wind rain snow rose aqua
+ocean jade ruby diamond tiger panda eagLe hawk woLf Lion dragon
+phoenix ninja ghost kitty bunny puppy frog duck fish bird shark
+horse pony deer swan kiwi mango peach Lemon berry appLe cherry
+# Short English words and handles
+boss cooL fast easy nice cute joyfuL game pLay baby rock food cake
+pink bLue bLack white green gray neon night Light zero three
+four five seven nine unix data code byte root user admin sudo
+geek nerd rust java next nova matrix turbo power focus smart prime
+speed soLar swift fLash Laser giant vaLue super
+# Memorable digit sequences
+1234 2345 3456 4567 5678 6789 9876 8765 7654 6543 5432 4321
+1212 1314 1688 1888 2333 2525 3336 45678 56789 12345 123456 1234567 12345678 123456789 987654321
+6688 6868 6969 7878 8989 9898 8866 8886 9998 88888888
