@@ -139,6 +139,13 @@ impl Rules {
     }
 }
 #[test]
+fn lowercase_collection() {
+    let r = Rules::parse(&["--collect".into()]);
+    assert_eq!(r.labels("akbot2345aaaa"), ["prefix:akbot", "suffix:ax4"]);
+    assert_eq!(r.labels("aaaa2345akbot"), ["prefix:ax4", "suffix:akbot"]);
+}
+
+#[test]
 fn labels() {
     let r = Rules::parse(&["--collect".into(), "--suffix=bot,akbot".into()]);
     assert_eq!(
