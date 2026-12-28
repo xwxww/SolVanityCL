@@ -1,6 +1,8 @@
 # Base58, exact case. Each token matches either end. ~ expands valid case variants.
 # Requested words and repeated syllables
-~akbot nono bobo popo zozo meme
+~akbot nono bobo popo zozo meme LoLo 1o1o
+# Explicit repeated words for matching both ends
+aaaa AAAA 1111 8888
 momo kaka pepe doge coco toto yoyo zozozo dodo kiki nana mimi nini fifi
 gogo hoho haha hehe hihi wawa woww baba papa mama bebe yeye zizi zaza
 pipi koko rara gaga tito tutu vivi riri bibi didi jojo jiji mojo

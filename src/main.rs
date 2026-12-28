@@ -87,6 +87,7 @@ fn pattern(v: &str) -> [u8; 44] {
 struct Config {
     limit: limit::Limit,
     rare_only: bool,
+    slots: std::sync::atomic::AtomicU64,
     n: u32,
     block: u32,
     seconds: u64,
@@ -160,7 +161,7 @@ fn verify_hits(
             if primary {
                 tags.push("primary".into());
             }
-            if (c.byte_filter || c.rules.min_suffix > 0) && tags.is_empty() {
+            if (c.rules.same > 0 || c.byte_filter || c.rules.min_suffix > 0) && tags.is_empty() {
                 continue;
             }
             assert!(!tags.is_empty(), "GPU false positive");
@@ -173,6 +174,16 @@ fn verify_hits(
             if let Some(key) = &c.recipient {
                 let same = tags.first().is_some_and(|t| t.starts_with("same:"));
                 if c.limit.stopped() || (!same && c.rare_only && !primary && !rules::rare(&tags)) {
+                    continue;
+                }
+                if c.slots
+                    .fetch_update(
+                        std::sync::atomic::Ordering::Relaxed,
+                        std::sync::atomic::Ordering::Relaxed,
+                        |n| n.checked_sub(1),
+                    )
+                    .is_err()
+                {
                     continue;
                 }
                 let label = tags.join(",");
@@ -333,7 +344,11 @@ fn worker(id: i32, c: &Arc<Config>, gate: &Barrier, jobs: usize) -> (Instant, In
             .expect("verification worker stopped");
         batches += 1;
         slot = (slot + 1) % 3;
-        if batches > 3 && (c.limit.stopped() || start.elapsed() >= Duration::from_secs(c.seconds)) {
+        if batches > 3
+            && (c.limit.stopped()
+                || c.slots.load(std::sync::atomic::Ordering::Relaxed) == 0
+                || start.elapsed() >= Duration::from_secs(c.seconds))
+        {
             break;
         }
     }
@@ -429,7 +444,11 @@ fn main() {
         || (!pre.is_empty() && pre.len() <= 2)
         || (!suf.is_empty() && suf.len() <= 2);
     let bits = if broad { bits.min(16) } else { bits };
+    let max_saved =
+        env::var("SV_MAX_SAVED").map_or(u64::MAX, |s| s.parse().expect("invalid SV_MAX_SAVED"));
+    assert!(max_saved > 0);
     let c = Arc::new(Config {
+        slots: std::sync::atomic::AtomicU64::new(max_saved),
         rare_only,
         limit: limit::Limit::new(
             env::var("SV_MAX_MIB").map_or(1024, |s| s.parse().expect("invalid SV_MAX_MIB")),

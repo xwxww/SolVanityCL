@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 pub struct Rules {
     pub repeat: usize,
     pub same: usize,
+    same_words: BTreeSet<String>,
     pub min_suffix: usize,
     pub prefix: BTreeSet<String>,
     pub suffix: BTreeSet<String>,
@@ -60,6 +61,17 @@ impl Rules {
                 words.insert(word.into());
             }
         }
+        if r.same > 0 {
+            let mut dictionary = Self::default();
+            dictionary.load(include_str!("../dictionaries/vanity.txt"));
+            for arg in flags {
+                if let Some(path) = arg.strip_prefix("--dict=") {
+                    dictionary
+                        .load(&std::fs::read_to_string(path).expect("cannot read dictionary"));
+                }
+            }
+            r.same_words = dictionary.prefix;
+        }
         assert!(r.prefix.len() + r.suffix.len() <= 1024, "too many rules");
         r
     }
@@ -101,10 +113,17 @@ impl Rules {
     pub fn labels(&self, addr: &str) -> Vec<String> {
         let mut v = Vec::new();
         if self.same > 0 {
-            if let Some(k) = (self.same..=addr.len() / 2)
-                .rev()
-                .find(|&k| addr.ends_with(&addr[..k]))
-            {
+            if let Some(k) = (self.same..=addr.len() / 2).rev().find(|&k| {
+                let w = &addr[..k];
+                addr.ends_with(w)
+                    && (self.same_words.contains(w)
+                        || (k > 4
+                            && k % 2 == 0
+                            && self.same_words.contains(&w[..4])
+                            && w.as_bytes()
+                                .chunks_exact(2)
+                                .all(|x| x == &w.as_bytes()[..2])))
+            }) {
                 v.push(format!("same:{}", &addr[..k]));
             }
         }
@@ -133,6 +152,12 @@ impl Rules {
                 } else {
                     addr.ends_with(w)
                 } {
+                    if self.repeat > 0
+                        && w.len() >= self.repeat
+                        && w.bytes().all(|x| x == w.as_bytes()[0])
+                    {
+                        continue;
+                    }
                     if front || w.len() >= self.min_suffix {
                         v.push(format!("{name}:{w}"));
                     }
@@ -348,10 +373,13 @@ fn suffix_minimum() {
 fn independent_borders() {
     let r = Rules::parse(&["--same-ends".into(), "--min-suffix=5".into()]);
     for w in [
-        "bobo", "nono", "aaaa", "8888", "akbot", "bobobo", "nononono", "1111", "aBCdE",
+        "bobo", "nono", "aaaa", "8888", "akbot", "bobobo", "nononono", "1111", "popo", "LoLo",
+        "1o1o", "pump",
     ] {
         assert_eq!(r.labels(&format!("{w}23{w}")), [format!("same:{w}")]);
     }
+    assert!(r.labels("8FEWDa238FEWDa").is_empty());
+    assert!(r.labels("aBCdE23aBCdE").is_empty());
     assert!(r.labels("bobo23BobO").is_empty());
     assert!(r.labels("abcd23dcba").is_empty());
 }
