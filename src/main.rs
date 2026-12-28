@@ -87,6 +87,7 @@ fn pattern(v: &str) -> [u8; 44] {
 struct Config {
     limit: limit::Limit,
     rare_only: bool,
+    count_same_only: bool,
     slots: std::sync::atomic::AtomicU64,
     n: u32,
     block: u32,
@@ -176,13 +177,14 @@ fn verify_hits(
                 if c.limit.stopped() || (!same && c.rare_only && !primary && !rules::rare(&tags)) {
                     continue;
                 }
-                if c.slots
-                    .fetch_update(
-                        std::sync::atomic::Ordering::Relaxed,
-                        std::sync::atomic::Ordering::Relaxed,
-                        |n| n.checked_sub(1),
-                    )
-                    .is_err()
+                if (same || !c.count_same_only)
+                    && c.slots
+                        .fetch_update(
+                            std::sync::atomic::Ordering::Relaxed,
+                            std::sync::atomic::Ordering::Relaxed,
+                            |n| n.checked_sub(1),
+                        )
+                        .is_err()
                 {
                     continue;
                 }
@@ -447,7 +449,13 @@ fn main() {
     let max_saved =
         env::var("SV_MAX_SAVED").map_or(u64::MAX, |s| s.parse().expect("invalid SV_MAX_SAVED"));
     assert!(max_saved > 0);
+    let count_same_only = env::var("SV_COUNT_SAME_ONLY").as_deref() == Ok("1");
+    assert!(
+        !count_same_only || rules.same > 0,
+        "SV_COUNT_SAME_ONLY requires --same-ends"
+    );
     let c = Arc::new(Config {
+        count_same_only,
         slots: std::sync::atomic::AtomicU64::new(max_saved),
         rare_only,
         limit: limit::Limit::new(

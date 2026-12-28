@@ -116,7 +116,8 @@ impl Rules {
             if let Some(k) = (self.same..=addr.len() / 2).rev().find(|&k| {
                 let w = &addr[..k];
                 addr.ends_with(w)
-                    && (self.same_words.contains(w)
+                    && (w.as_bytes().iter().all(|&b| b == w.as_bytes()[0])
+                        || self.same_words.contains(w)
                         || (k > 4
                             && k % 2 == 0
                             && self.same_words.contains(&w[..4])
@@ -382,4 +383,23 @@ fn independent_borders() {
     assert!(r.labels("aBCdE23aBCdE").is_empty());
     assert!(r.labels("bobo23BobO").is_empty());
     assert!(r.labels("abcd23dcba").is_empty());
+}
+
+#[test]
+fn every_repeated_border() {
+    let rules = Rules::parse(&["--same-ends".into(), "--repeat=7".into()]);
+    assert_eq!(ABC.len(), 58);
+    for &ch in ABC {
+        for n in 4..=22 {
+            let word = (ch as char).to_string().repeat(n);
+            let middle = if ch == b'2' { "3" } else { "2" };
+            let addr = format!("{word}{}{word}", middle.repeat(44 - 2 * n));
+            assert_eq!(rules.labels(&addr)[0], format!("same:{word}"));
+        }
+    }
+    assert!(rules.labels("bbbb1234cccc").is_empty());
+    assert!(rules.labels("bbbb1234BBBB").is_empty());
+    assert_eq!(rules.labels("bbbbbbbb1234"), ["prefix:bx8"]);
+    assert_eq!(rules.labels("abc2222222"), ["suffix:2x7"]);
+    assert_eq!(rules.labels("cccccccc21cccc"), ["same:cccc", "prefix:cx8"]);
 }

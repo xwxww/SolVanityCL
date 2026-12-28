@@ -80,7 +80,13 @@ Ryzen 7 7800X3D，8 个随机数线程，批次 2^21，CUDA block 256。运行 `
 target/release/svbench 0 10 21 256 - - --collect --min-suffix=5 --same-ends
 ```
 
-- `--same-ends` 区分大小写、同序比较，仅收录内置词典和额外 `--dict` 中的同词及已知双字符词的连续重复。依次检查 4 位到地址长度的一半，不重叠，只记录最长的相同部分。如 `akbot…akbot` 直接命中 5 位。可以单独用 `--same-ends=5` 提高起点。只收集首尾同词用 `--same-ends`，不附加 `--collect`。小写 l 无法编码，词典收录 LoLo 和 1o1o。
+- `--same-ends` 区分大小写、同序比较，收录内置词典、额外 `--dict` 中的同词、已知双字符词的连续重复，以及任意 Base58 单字符重复，例如 bbbb…bbbb 和 2222…2222。依次检查 4 位到地址长度的一半，不重叠，只记录最长的相同部分。如 `akbot…akbot` 直接命中 5 位。可以单独用 `--same-ends=5` 提高起点。只收集首尾同词用 `--same-ends`，不附加 `--collect`。小写 l 无法编码，词典收录 LoLo 和 1o1o。
 - 设置环境变量 `SV_MAX_SAVED=20` 可在写入 20 条后结束进程。仅在提供收件公钥时生效，计入预热和所有规则。程序退出不会自动退租。
 - 该规则需要完整 Base58 数字，不能与 `--byte-filter` 同用。即使开启 `--save-rare`，首尾相同的结果也会保留。
 - 提供收件公钥后，首尾相同的记录优先进入单独的 `same-ends/*.svpack`，其余记录保存在当前目录。每个候选只保存一次。离线端用 `python3 /path/to/offline.py open same-ends/*.svpack` 校验并解密到本地 `same-ends/`。明文私钥只应保存在可信设备上。
+
+同时收集首尾同词和单侧连续 7 位以上时，可以设置 `SV_COUNT_SAME_ONLY=1`，让保存数量上限仅统计首尾同词。所有输出仍共享磁盘预算。下例最多运行一小时。
+
+```sh
+SV_COUNT_SAME_ONLY=1 SV_MAX_SAVED=20 target/release/svbench 0 3600 21 256 - - recipient.pub --same-ends --repeat=7
+```
