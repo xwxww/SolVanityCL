@@ -11,14 +11,16 @@ __device__ __forceinline__ unsigned read_be(const uchar *p) {
 #endif
 #include "port.cuh"
 
-struct Filter { uchar prefix[44], suffix[44]; unsigned plen, slen, same; };
-struct SearchFilter : Filter { const unsigned *nodes; unsigned repeat; const unsigned *bitmap; };
+struct Patterns { uchar prefix[44], suffix[44]; unsigned plen, slen, same; };
+struct Filter : Patterns { uchar counts[60]; };
+struct SearchFilter : Patterns { const uchar *counts; const unsigned *nodes; unsigned repeat; const unsigned *bitmap; };
 struct Results { unsigned count; uchar sample[32]; unsigned idx[65536]; };
 struct State {
     cudaStream_t stream{},copy{};
     uchar *device{}, *host[3]{};
     unsigned *nodes{}, *bitmap{};
     unsigned repeat{};
+    uchar *counts{}, cached[60]{};
     Results *hits{};
     size_t bytes{};
 #ifdef USE_COMB
@@ -36,7 +38,7 @@ __device__ __forceinline__ unsigned tail_value(const uchar *p) {
     for(int i=0;i<8;++i) v+=uint64_t(read_be(p+4*i))*weights[i];
     return v%656356768ULL;
 }
-__device__ __forceinline__ bool tail_ok(const uchar *p, const Filter& f) {
+__device__ __forceinline__ bool tail_ok(const uchar *p, const Patterns& f) {
     unsigned tail=tail_value(p);
     #pragma unroll
     for(unsigned i=0;i<5;++i) {
@@ -60,6 +62,20 @@ __device__ bool match_side(const uchar *digits,int len,int dir,const SearchFilte
     }
     return false;
 }
+// Same quantized Arial advances as rules.rs. The GPU sees numeric Base58 digits.
+__device__ static const uchar widths[58]={22,22,22,22,22,22,22,22,22,27,27,29,29,27,24,31,29,20,27,22,33,29,27,31,29,27,24,29,27,38,27,27,24,22,22,20,22,22,11,22,22,9,9,20,33,22,22,22,22,13,20,11,22,20,29,20,20,20};
+__device__ __noinline__ bool extra_match(const uchar *digits,unsigned len,const uchar *limits) {
+    uchar freq[58]={};
+    unsigned width=0;
+    bool match=false;
+    #pragma unroll 1
+    for(unsigned j=0;j<len;++j) {
+        unsigned d=digits[j];
+        if(limits[0] && ++freq[d]>=limits[d]) match=true;
+        if(limits[58]) width+=widths[d];
+    }
+    return match || (limits[58] && (len<=41 || width<=746 || width>=1283));
+}
 __device__ __forceinline__ void check_address(uchar *pub,unsigned i,const SearchFilter& filter,Results *hits) {
     uchar raw[45];
     if (!i) memcpy(hits->sample,pub,32);
@@ -82,6 +98,8 @@ __device__ __forceinline__ void check_address(uchar *pub,unsigned i,const Search
         primary=digits[len-filter.slen+j]==filter.suffix[j];
     for(unsigned j=0;primary && j<filter.plen;++j)
         primary=digits[j]==filter.prefix[j];
+    if (filter.counts &&
+        extra_match(digits,len,filter.counts)) primary=true;
     // A 5-character border need not have a 4-character border. Slide a
     // four-digit window over all possible starts, checking the rest on demand.
     if (filter.same) {
@@ -118,6 +136,7 @@ extern "C" void release_gpu(State *s) {
     if(s->copy) { cudaStreamSynchronize(s->copy); cudaStreamDestroy(s->copy); }
     if(s->device) { cudaMemset(s->device,0,3*s->bytes); cudaDeviceSynchronize(); cudaFree(s->device); }
     for(auto p:s->host) if(p){ explicit_bzero(p,s->bytes); cudaFreeHost(p); }
+    if(s->counts) cudaFree(s->counts);
     if(s->bitmap) cudaFree(s->bitmap);
     if(s->nodes) cudaFree(s->nodes);
     if(s->hits) cudaFree(s->hits);
@@ -168,7 +187,13 @@ extern "C" int upload(State *s,int slot) {
     return 0;
 }
 extern "C" int launch(State *s,int slot,unsigned n,unsigned block,const Filter *f) {
-    SearchFilter rules{*f,s->nodes,s->repeat,s->bitmap};
+    bool extras=f->counts[0] || f->counts[58];
+    if(extras && memcmp(s->cached,f->counts,sizeof(s->cached))) {
+        if(!s->counts) TRY(cudaMalloc(&s->counts,sizeof(s->cached)));
+        TRY(cudaMemcpy(s->counts,f->counts,sizeof(s->cached),cudaMemcpyHostToDevice));
+        memcpy(s->cached,f->counts,sizeof(s->cached));
+    }
+    SearchFilter rules{*f,extras?s->counts:nullptr,s->nodes,s->repeat,s->bitmap};
     TRY(cudaMemsetAsync(s->hits,0,36,s->stream));
     TRY(cudaStreamSynchronize(s->copy));
 #ifdef USE_COMB

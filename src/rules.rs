@@ -2,9 +2,17 @@
 use super::{pattern, ABC};
 use std::collections::BTreeSet;
 
+// Arial advance widths in Base58 order, rounded to 1/40 em.
+const WIDTH: [u8; 58] = [
+    22, 22, 22, 22, 22, 22, 22, 22, 22, 27, 27, 29, 29, 27, 24, 31, 29, 20, 27, 22, 33, 29, 27, 31,
+    29, 27, 24, 29, 27, 38, 27, 27, 24, 22, 22, 20, 22, 22, 11, 22, 22, 9, 9, 20, 33, 22, 22, 22,
+    22, 13, 20, 11, 22, 20, 29, 20, 20, 20,
+];
 #[derive(Default)]
 pub struct Rules {
     pub repeat: usize,
+    pub extremes: bool,
+    pub counts: Vec<u8>,
     pub same: usize,
     same_words: BTreeSet<String>,
     pub min_suffix: usize,
@@ -19,6 +27,10 @@ impl Rules {
             r.load(include_str!("../dictionaries/vanity.txt"));
         }
         for flag in flags {
+            if flag == "--extremes" {
+                r.extremes = true;
+                continue;
+            }
             if flag == "--same-ends" {
                 r.same = 4;
                 continue;
@@ -29,6 +41,25 @@ impl Rules {
             let (kind, value) = flag
                 .split_once('=')
                 .expect("expected --collect, --repeat=N, --prefix=... or --suffix=...");
+            if kind == "--count" {
+                if r.counts.is_empty() {
+                    r.counts = vec![255; 58];
+                }
+                let (chars, number) = value.split_once(':').unwrap_or(("*", value));
+                let threshold = number.parse::<u8>().expect("invalid count threshold");
+                assert!((8..=44).contains(&threshold) && !chars.is_empty());
+                if chars == "*" {
+                    r.counts.fill(threshold);
+                } else {
+                    for ch in chars.bytes() {
+                        r.counts[ABC
+                            .iter()
+                            .position(|&x| x == ch)
+                            .expect("invalid Base58 character")] = threshold;
+                    }
+                }
+                continue;
+            }
             if kind == "--same-ends" {
                 r.same = value.parse().expect("invalid same-ends length");
                 assert!((4..=22).contains(&r.same));
@@ -108,7 +139,12 @@ impl Rules {
         }
     }
     pub fn active(&self) -> bool {
-        self.same > 0 || self.repeat > 0 || !self.prefix.is_empty() || !self.suffix.is_empty()
+        self.extremes
+            || !self.counts.is_empty()
+            || self.same > 0
+            || self.repeat > 0
+            || !self.prefix.is_empty()
+            || !self.suffix.is_empty()
     }
     pub fn labels(&self, addr: &str) -> Vec<String> {
         let mut v = Vec::new();
@@ -185,6 +221,30 @@ impl Rules {
                         }
                     }
                 }
+            }
+        }
+        if !self.counts.is_empty() {
+            let mut freq = [0u8; 128];
+            for ch in addr.bytes() {
+                freq[ch as usize] += 1;
+            }
+            for (&ch, &threshold) in ABC.iter().zip(&self.counts) {
+                let n = freq[ch as usize];
+                if n >= threshold {
+                    v.push(format!("count:{}x{n}", ch as char));
+                }
+            }
+        }
+        if self.extremes {
+            let width: usize = addr
+                .bytes()
+                .map(|x| WIDTH[ABC.iter().position(|&ch| ch == x).unwrap()] as usize)
+                .sum();
+            if width <= 746 || width >= 1283 {
+                v.push(format!("width:{width}"));
+            }
+            if addr.len() <= 41 {
+                v.push(format!("short:{}", addr.len()));
             }
         }
         v
@@ -308,6 +368,9 @@ impl Rules {
 // Only restrict persistence when explicitly requested. Preserve all primary hits.
 pub fn rare(tags: &[String]) -> bool {
     tags.iter().any(|tag| {
+        if tag.starts_with("count:") || tag.starts_with("width:") || tag.starts_with("short:") {
+            return true;
+        }
         let Some((_, s)) = tag.split_once(':') else {
             return tag == "primary";
         };
@@ -402,4 +465,22 @@ fn every_repeated_border() {
     assert_eq!(rules.labels("bbbbbbbb1234"), ["prefix:bx8"]);
     assert_eq!(rules.labels("abc2222222"), ["suffix:2x7"]);
     assert_eq!(rules.labels("cccccccc21cccc"), ["same:cccc", "prefix:cx8"]);
+}
+
+#[test]
+fn count_anywhere() {
+    let r = Rules::parse(&["--count=14".into(), "--count=mw:12".into()]);
+    assert_eq!(r.labels(&"mA".repeat(12)), ["count:mx12"]);
+    assert!(r.labels(&"mM".repeat(11)).is_empty());
+    assert_eq!(r.labels(&"wB".repeat(14)), ["count:Bx14", "count:wx14"]);
+    assert!(r.labels(&"aB".repeat(13)).is_empty());
+}
+
+#[test]
+fn extremes() {
+    let r = Rules::parse(&["--extremes".into()]);
+    assert_eq!(r.labels(&"m".repeat(44)), ["width:1452"]);
+    assert_eq!(r.labels(&"i".repeat(44)), ["width:396"]);
+    assert_eq!(r.labels(&"1".repeat(41)), ["short:41"]);
+    assert!(r.labels(&"1".repeat(42)).is_empty());
 }

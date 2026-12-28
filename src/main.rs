@@ -21,6 +21,7 @@ struct Filter {
     plen: u32,
     slen: u32,
     same: u32,
+    counts: [u8; 60],
 }
 #[repr(C)]
 struct Results {
@@ -237,6 +238,14 @@ fn verify_hits(
     }
     (hits, counts)
 }
+fn count_table(r: &Rules) -> [u8; 60] {
+    let mut table = [0u8; 60];
+    if !r.counts.is_empty() {
+        table[..58].copy_from_slice(&r.counts);
+    }
+    table[58] = r.extremes as u8;
+    table
+}
 fn worker(id: i32, c: &Arc<Config>, gate: &Barrier, jobs: usize) -> (Instant, Instant, u64, u64) {
     let mut g = Gpu(ptr::null_mut());
     let mut buf = [ptr::null_mut(); 3];
@@ -246,6 +255,7 @@ fn worker(id: i32, c: &Arc<Config>, gate: &Barrier, jobs: usize) -> (Instant, In
         plen: c.pre.len() as _,
         slen: c.suf.len() as _,
         same: c.rules.same as _,
+        counts: count_table(&c.rules),
     };
     unsafe { cuda(init_gpu(id, c.n, &mut g.0, buf.as_mut_ptr())) }
     if c.rules.active() {
@@ -413,8 +423,8 @@ fn main() {
         .collect();
     let rules = Rules::parse(&flags);
     assert!(
-        !byte_filter || rules.same == 0,
-        "--same-ends requires exact filtering"
+        !byte_filter || (rules.same == 0 && rules.counts.is_empty() && !rules.extremes),
+        "--same-ends, --extremes and --count require exact filtering"
     );
     if has_key && rules.same > 0 {
         use std::os::unix::fs::DirBuilderExt;
@@ -577,13 +587,17 @@ mod tests {
         .chain([("", "MULTI")])
         {
             let multi = suffix == "MULTI";
-            let rules = Rules::parse(&[
+            let mut rules = Rules::parse(&[
                 "--collect".into(),
                 "--repeat=2".into(),
                 "--same-ends".into(),
                 "--prefix=A,AB".into(),
                 "--suffix=mp".into(),
             ]);
+            // Low thresholds force real positives on the public fixture set.
+            rules.extremes = true;
+            rules.counts = vec![5; 58];
+            rules.counts[ABC.iter().position(|&c| c == b'm').unwrap()] = 3;
             let suffix = if multi {
                 let nodes = rules.trie();
                 unsafe {
@@ -604,6 +618,7 @@ mod tests {
                 plen: prefix.len() as u32,
                 slen: suffix.len() as u32,
                 same: if multi { rules.same as u32 } else { 0 },
+                counts: if multi { count_table(&rules) } else { [0; 60] },
             };
             unsafe {
                 cuda(launch(g.0, 0, n, 128, &f));
@@ -641,6 +656,7 @@ mod tests {
             plen: 0,
             slen: 0,
             same: 0,
+            counts: [0; 60],
         };
         unsafe {
             cuda(set_rules(

@@ -90,3 +90,13 @@ target/release/svbench 0 10 21 256 - - --collect --min-suffix=5 --same-ends
 ```sh
 SV_COUNT_SAME_ONLY=1 SV_MAX_SAVED=20 target/release/svbench 0 3600 21 256 - - recipient.pub --same-ends --repeat=7
 ```
+
+### 全地址字符统计和长度
+
+- `--count=14 --count=m:12` 对完整 Base58 文本计数，无需相邻。先给所有字符设置门槛，再单独覆盖小写 m。大小写独立，门槛范围为 8 到 44，多个命中合并存一份。只传 `--count=mw:12` 则仅统计 m 和 w。低门槛可能产生大量输出。
+- `--extremes` 额外保留不超过 41 位的地址，以及按 Arial 近似字宽计分不超过 746 或至少 1283 的地址。每个字符的步进宽度以 1/40 em 为单位取整，忽略字距调整。分数与具体钱包所用字体可能有差异，等宽字体下显示宽度仅随字符数变化。常见 44 位地址已达最长，单凭 44 位不会触发保存。
+- 两种规则都需要完整的 Base58 数字，不能搭配 `--byte-filter`。下例只测速，未传收件公钥。
+
+```sh
+target/release/svbench 0 10 21 256 - - --same-ends --repeat=7 --count=14 --count=m:12 --extremes
+```
